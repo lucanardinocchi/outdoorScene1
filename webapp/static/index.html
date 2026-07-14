@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>outdoorScene1 · Live</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/uplot@1.6.30/dist/uPlot.min.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/uplot@1.6.30/dist/uPlot.iife.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="masthead">
+      <div class="masthead-brand">
+        <span class="live-pill"><span class="live-dot"></span>Live</span>
+        <div>
+          <h1>outdoorScene1</h1>
+          <p>Ouster LiDAR · RGB · IMU</p>
+        </div>
+      </div>
+
+      <div class="latency-strip" aria-label="End-to-end latency">
+        <div class="latency-card" id="lat-imu">
+          <span class="latency-label">IMU</span>
+          <span class="latency-value mono"><span class="latency-num">—</span><span class="latency-unit">ms</span></span>
+        </div>
+        <div class="latency-card" id="lat-cloud">
+          <span class="latency-label">LiDAR</span>
+          <span class="latency-value mono"><span class="latency-num">—</span><span class="latency-unit">ms</span></span>
+        </div>
+        <div class="latency-card" id="lat-cam">
+          <span class="latency-label">Camera</span>
+          <span class="latency-value mono"><span class="latency-num">—</span><span class="latency-unit">ms</span></span>
+        </div>
+      </div>
+
+      <div class="masthead-actions">
+        <button type="button" class="pill-btn" id="toggle-diag" aria-expanded="false">Diagnostics</button>
+        <div class="conn-status">
+          <span class="conn-dot" id="conn-dot"></span>
+          <span id="status">connecting…</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="surface lidar-surface">
+        <header class="surface-head">
+          <div class="surface-title">
+            <h2>Point cloud</h2>
+            <code>/ouster/points</code>
+          </div>
+          <div class="surface-tools">
+            <label class="tool">Opacity
+              <select id="opacity-field"></select>
+            </label>
+            <label class="tool">Size
+              <input type="range" id="point-size" min="0.8" max="4" step="0.1" value="1.4" />
+            </label>
+            <span class="chip mono" id="cloud-count">0 pts</span>
+            <span class="chip mono" id="scan-rate">— Hz</span>
+          </div>
+        </header>
+        <div class="lidar-canvas-wrap">
+          <div id="cloud" class="lidar-canvas"></div>
+          <p class="canvas-hint">Drag to orbit · Scroll to zoom · Z up</p>
+          <div class="opacity-key">
+            <span class="mono">faint</span>
+            <div class="opacity-gradient"></div>
+            <span class="mono">strong</span>
+            <span class="mono key-label">← <span id="legend-field">intensity</span></span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="rail">
+        <section class="surface cam-surface">
+          <header class="surface-head tight">
+            <div class="surface-title">
+              <h2>RGB camera</h2>
+              <code>/rgb/image_raw</code>
+            </div>
+            <span class="chip accent mono" id="cam-fps">— fps</span>
+          </header>
+          <div class="cam-viewport" id="cam-viewport">
+            <img id="camera" alt="" />
+            <p class="cam-wait" id="cam-placeholder">Waiting for frame…</p>
+          </div>
+          <dl class="meta-grid" id="camera-meta"></dl>
+        </section>
+
+        <section class="surface imu-surface">
+          <header class="surface-head tight">
+            <div class="surface-title">
+              <h2>IMU</h2>
+              <code>/ouster/imu</code>
+            </div>
+            <span class="chip accent mono" id="imu-rate">— Hz</span>
+          </header>
+
+          <div class="imu-body">
+            <div class="imu-section">
+              <div class="imu-section-head">
+                <span>Acceleration</span>
+                <span class="unit">m/s²</span>
+              </div>
+              <div class="axis-grid" id="imu-accel"></div>
+              <div class="sparkline" id="chart-imu-accel"></div>
+            </div>
+            <div class="imu-section">
+              <div class="imu-section-head">
+                <span>Gyro</span>
+                <span class="unit">rad/s</span>
+              </div>
+              <div class="axis-grid" id="imu-gyro"></div>
+              <div class="sparkline" id="chart-imu-gyro"></div>
+            </div>
+            <div class="imu-section orient-section">
+              <div class="imu-section-head">
+                <span>Orientation</span>
+                <span class="unit">quaternion</span>
+              </div>
+              <div class="axis-grid cols-4" id="imu-orient"></div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <aside class="drawer" id="diag" hidden>
+      <div class="drawer-grid">
+        <section class="surface drawer-card">
+          <header class="surface-head tight"><h2>Acceleration history</h2></header>
+          <div id="chart-accel" class="chart"></div>
+        </section>
+        <section class="surface drawer-card">
+          <header class="surface-head tight"><h2>Gyro history</h2></header>
+          <div id="chart-gyro" class="chart"></div>
+        </section>
+        <section class="surface drawer-card">
+          <header class="surface-head tight"><h2>Scan channels</h2></header>
+          <div id="chart-cloud" class="chart"></div>
+        </section>
+        <section class="surface drawer-card">
+          <header class="surface-head tight"><h2>Camera intrinsics</h2></header>
+          <dl class="meta-grid" id="caminfo"></dl>
+        </section>
+        <section class="surface drawer-card span-all">
+          <header class="surface-head tight"><h2>Static transforms</h2><code>/tf_static</code></header>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>parent</th><th>child</th><th>translation</th><th>rotation</th></tr></thead>
+              <tbody id="tf-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

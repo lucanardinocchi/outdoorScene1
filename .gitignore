@@ -1,0 +1,29 @@
+# ROS 2 / colcon build products
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
+
+# Local secrets / env
+.env
+
+# Dev scratch / screenshots
+outputs/
+work/
+
+# Rosbag recordings (too large for git — host separately, see README)
+bags/
+*.db3
+outdoorScene1_ros2/

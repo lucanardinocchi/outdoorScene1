@@ -1,0 +1,73 @@
+# Reference config for ika-rwth-aachen/mqtt_client (NOT used by the default
+# stack). It forwards *serialized* ROS messages and is kept only to show how
+# the bag's topics would map if you used that bridge instead of the custom
+# JSON/binary bridge in this repo. The default pipeline uses
+# ros2_ws/src/ros_mqtt_demo/ros_mqtt_demo/mqtt_telemetry_bridge.py.
+
+broker:
+  host: localhost
+  port: 1883
+
+client:
+  id: ros2-outdoor-scene-bridge
+  clean_session: true
+  keep_alive_interval: 60.0
+
+bridge:
+  ros2mqtt:
+    ros_topics:
+      - /ouster/imu
+      - /ouster/points
+      - /rgb/camera_info
+      - /rgb/image_raw
+      - /tf_static
+
+    /ouster/imu:
+      mqtt_topic: robot/ouster/imu
+      ros_type: sensor_msgs/msg/Imu
+      advanced:
+        ros:
+          queue_size: 10
+        mqtt:
+          qos: 0
+          retained: false
+
+    /ouster/points:
+      mqtt_topic: robot/ouster/points
+      ros_type: sensor_msgs/msg/PointCloud2
+      advanced:
+        ros:
+          queue_size: 1
+        mqtt:
+          qos: 0
+          retained: false
+
+    /rgb/camera_info:
+      mqtt_topic: robot/rgb/camera_info
+      ros_type: sensor_msgs/msg/CameraInfo
+      advanced:
+        ros:
+          queue_size: 10
+        mqtt:
+          qos: 0
+          retained: true
+
+    /rgb/image_raw:
+      mqtt_topic: robot/rgb/image_raw
+      ros_type: sensor_msgs/msg/Image
+      advanced:
+        ros:
+          queue_size: 1
+        mqtt:
+          qos: 0
+          retained: false
+
+    /tf_static:
+      mqtt_topic: robot/tf_static
+      ros_type: tf2_msgs/msg/TFMessage
+      advanced:
+        ros:
+          queue_size: 10
+        mqtt:
+          qos: 0
+          retained: true
