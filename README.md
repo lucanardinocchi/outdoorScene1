@@ -1,16 +1,14 @@
 # outdoorScene1 · ROS 2 → MQTT → Web app
 
-This repository streams a recorded ROS 2 bag (`outdoorScene1_ros2`, an **Ouster
-lidar + RGB camera** outdoor recording) onto a live web dashboard. The whole
-stack runs locally with Docker Compose — no native ROS 2 / Linux install
-required.
+Stream a recorded ROS 2 bag (Ouster LiDAR + RGB camera + IMU) to a live web
+dashboard. The stack runs entirely in Docker — no native ROS 2 install required
+on the host.
 
-Instead of forwarding *serialized* ROS messages, a small custom ROS 2 node
-extracts **every field** of each recorded topic and publishes it on MQTT:
-scalar fields as JSON, and the full-resolution point cloud as a compact binary
-frame. A lightweight web backend relays MQTT to the browser over WebSocket, and
-a single-page app renders everything live — including the **complete** Ouster
-cloud (no downsampling).
+A custom ROS 2 node extracts every field from each topic and publishes
+web-friendly MQTT payloads (JSON for scalars, a compact binary frame for the
+full point cloud). A small Python backend relays MQTT to the browser over two
+WebSockets; the frontend renders the complete Ouster scan on the GPU with no
+downsampling.
 
 ```text
 ros2 bag play  ──►  mqtt_telemetry_bridge  ──►  Mosquitto (MQTT)
@@ -27,43 +25,178 @@ ros2 bag play  ──►  mqtt_telemetry_bridge  ──►  Mosquitto (MQTT)
                               browser: point cloud + camera + IMU dashboard
 ```
 
-> **Why a web app instead of Grafana?** Each Ouster scan is 64 × 4096 =
-> 262,144 points (~234k valid) with 9 channels — about **8 MB per scan** once
-> packed. Grafana's MQTT data source is live-only and only expands top-level
-> JSON keys, so it cannot render the full cloud without downsampling. The goal
-> here is that **all** bag data is accessible, so the visualisation layer is a
-> custom web app that renders every point on the GPU.
+> **Why a web app instead of Grafana?** Each Ouster scan is 64 × 4096 points
+> (~234k valid) with 9 channels — about **8 MB per scan** once packed.
+> Grafana's MQTT source cannot render the full cloud without downsampling.
+> This project keeps **all** bag data accessible via a custom GPU renderer.
 
-## Quick start
+## Prerequisites
 
-**1. Get the recorded bag** (not included in this repo — ~770 MB):
+| Requirement | Notes |
+| --- | --- |
+| Docker Engine + Compose v2 | Docker Desktop, Colima, or Linux Docker |
+| ~2 GB free disk | Images + bag (~770 MB) |
+| Ports **8080** and **1883** free | Web app and MQTT broker |
+| Internet on first run | Pulls base images; browser loads three.js/uPlot from CDN |
+| The recorded bag | **Not included in this repo** — see [Setup](#setup) |
 
-Place the `outdoorScene1_ros2` directory (must contain `metadata.yaml` and
-`outdoorScene1_ros2.db3`) next to this repo, or anywhere on disk.
-
-**2. Run the stack:**
+Verify Docker:
 
 ```bash
-cp .env.example .env    # optional: change BAG_HOST_PATH if the bag moved
+docker version
+docker compose version
+```
+
+## Setup
+
+Follow these steps in order. Skipping the bag check is the most common cause of
+an empty dashboard.
+
+### 1. Clone this repository
+
+```bash
+git clone https://github.com/lucanardinocchi/outdoorScene1.git
+cd outdoorScene1
+```
+
+### 2. Obtain the recorded bag
+
+The sqlite3 rosbag2 dataset (`outdoorScene1_ros2`, ~770 MB) is **not stored
+in this repository** (GitHub's 100 MB file limit). You need a local copy before
+starting the stack.
+
+The bag directory must contain **both**:
+
+- `metadata.yaml`
+- `outdoorScene1_ros2.db3`
+
+**Recommended layout** — place the bag as a sibling of the cloned repo:
+
+```text
+~/projects/
+├── outdoorScene1/              ← this repo (you are here)
+└── outdoorScene1_ros2/         ← bag directory
+    ├── metadata.yaml
+    └── outdoorScene1_ros2.db3
+```
+
+This matches the default mount path (`../outdoorScene1_ros2`).
+
+**Verify the bag before continuing:**
+
+```bash
+ls -lh ../outdoorScene1_ros2/
+# expect: metadata.yaml  outdoorScene1_ros2.db3
+```
+
+If the bag lives elsewhere, you will point at it in step 3.
+
+### 3. Configure the bag path (if needed)
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` only when the bag is **not** at `../outdoorScene1_ros2`:
+
+```bash
+# Relative to this repo:
+BAG_HOST_PATH=../outdoorScene1_ros2
+
+# Or absolute:
+BAG_HOST_PATH=/Users/you/data/outdoorScene1_ros2
+```
+
+Docker Compose reads `.env` automatically and bind-mounts the host directory
+read-only to `/bag` inside the `ros` container.
+
+### 4. Build and start
+
+```bash
 docker compose up -d --build
 ```
 
-Then open the web app at <http://localhost:8080>. The dashboard connects
-automatically and starts filling in within a couple of seconds:
+The first run pulls images and builds the ROS 2 workspace — expect several
+minutes. Subsequent starts are much faster.
 
-- **Ouster point cloud** — full-resolution 3-D view (dark points on a light
-  background; opacity encodes intensity). Drag to orbit, scroll to zoom.
-- **RGB camera** — live JPEG preview (2048 × 1536 source).
-- **IMU** — per-axis acceleration, gyro, and orientation with live sparklines.
-- **Latency HUD** — bridge → browser receive time for IMU, LiDAR, and camera.
-- **Diagnostics drawer** — history charts, camera intrinsics, static TF.
+Wait until all three services are up:
 
-The bag **loops** by default (`PLAY_LOOP=true`, ~6.35 s per cycle). Stop with
-`docker compose down`.
+```bash
+docker compose ps
+```
+
+| Service | Container | Expected state |
+| --- | --- | --- |
+| `mosquitto` | `mosquitto` | `running (healthy)` |
+| `webapp` | `webapp` | `running` |
+| `ros` | `ros` | `running` |
+
+### 5. Confirm data is flowing
+
+```bash
+# One IMU sample on MQTT (should print within a few seconds):
+docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/imu' -C 1
+
+# Bag opened and bridge connected:
+docker compose logs ros | tail -20
+```
+
+Look for `Opened database '/bag/outdoorScene1_ros2.db3'` and
+`Connected to MQTT broker` in the `ros` logs.
+
+### 6. Open the dashboard
+
+<http://localhost:8080>
+
+The connection indicator (top right) should turn green (`connected`) within a
+couple of seconds. Data appears as the ~6.35 s recording loops.
+
+### 7. Stop
+
+```bash
+docker compose down
+```
+
+Add `-v` to also remove Mosquitto volumes: `docker compose down -v`.
+
+## Configuration
+
+Environment variables for the `ros` service are set in
+[`docker-compose.yml`](docker-compose.yml). Edit that file and restart the
+service to change them (`docker compose up -d ros`).
+
+| Variable | Default | Where | Meaning |
+| --- | --- | --- | --- |
+| `BAG_HOST_PATH` | `../outdoorScene1_ros2` | `.env` | Host path to the bag directory |
+| `BAG_PATH` | `/bag` | `docker-compose.yml` | Bag path **inside** the container |
+| `PLAY_RATE` | `1.0` | `docker-compose.yml` | Playback speed multiplier |
+| `PLAY_LOOP` | `true` | `docker-compose.yml` | Loop the recording (`false` = play once) |
+| `MQTT_HOST` | `mosquitto` | `docker-compose.yml` | Broker hostname (compose network) |
+| `HTTP_PORT` | `8080` | `docker-compose.yml` | Web app host port |
+
+Example — play once at half speed, edit `docker-compose.yml` under `ros`:
+
+```yaml
+environment:
+  PLAY_RATE: "0.5"
+  PLAY_LOOP: "false"
+```
+
+Then: `docker compose up -d ros`.
+
+## The dashboard
+
+| Area | Source topic | What you see |
+| --- | --- | --- |
+| **Point cloud** (left) | `/ouster/points` | Full-resolution 3-D view. Dark points on a light background; per-point opacity encodes a chosen field (default: intensity). Drag to orbit, scroll to zoom, Z up. Controls: opacity field selector, point size slider. |
+| **RGB camera** (right) | `/rgb/image_raw` | Live JPEG preview (2048 × 1536 source, downscaled for transport). |
+| **IMU** (right) | `/ouster/imu` | Per-axis X/Y/Z/W cells for acceleration, gyro, and orientation quaternion, plus rolling sparklines. |
+| **Latency HUD** (header) | all streams | Bridge → browser receive time (ms) for IMU, LiDAR, and camera. Green < 80 ms, amber < 250 ms, red otherwise. |
+| **Diagnostics drawer** | various | uPlot history charts (accel, gyro, scan channel means), camera intrinsics, static TF table. Open via the **Diagnostics** button. |
+
+The bag **loops** by default (~6.35 s per cycle, 735 messages total).
 
 ## The bag
-
-`outdoorScene1_ros2` is a sqlite3 rosbag2 recording (~6.35 s, 735 messages):
 
 | ROS 2 topic | Type | Msgs | Notes |
 | --- | --- | --- | --- |
@@ -71,116 +204,87 @@ The bag **loops** by default (`PLAY_LOOP=true`, ~6.35 s per cycle). Stop with
 | `/ouster/points` | `sensor_msgs/msg/PointCloud2` | 32 | 64 × 4096, fields `x,y,z,intensity,t,reflectivity,ring,ambient,range` |
 | `/rgb/camera_info` | `sensor_msgs/msg/CameraInfo` | 32 | 2048 × 1536, `rational_polynomial` |
 | `/rgb/image_raw` | `sensor_msgs/msg/Image` | 32 | `bgra8`, 2048 × 1536 |
-| `/tf_static` | `tf2_msgs/msg/TFMessage` | 3 | latched (transient_local) |
+| `/tf_static` | `tf2_msgs/msg/TFMessage` | 3 | latched (`transient_local`) |
 
 ## Topic → MQTT mapping
 
-The bridge subscribes to each recorded topic and republishes it under `robot/`,
-mirroring the bag's structure. Every field is preserved.
-
 | ROS 2 topic | MQTT topic | Payload |
 | --- | --- | --- |
-| `/ouster/imu` | `robot/ouster/imu` | JSON: orientation xyzw, angular velocity xyz, linear acceleration xyz, all 3 covariance matrices |
-| `/ouster/points` | `robot/ouster/points` | JSON: dimensions, point/valid counts, field list, per-field min/max/mean stats |
-| `/ouster/points` | `robot/ouster/points_raw` | **binary**: full cloud, every valid point, all channels as float32 (see below) |
-| `/rgb/camera_info` | `robot/rgb/camera_info` | JSON: width/height, distortion model + D, K, R, P, binning, ROI (retained) |
-| `/rgb/image_raw` | `robot/rgb/image_raw` | JSON: metadata + a base64 JPEG preview of the frame |
+| `/ouster/imu` | `robot/ouster/imu` | JSON: orientation, angular velocity, linear acceleration, covariance matrices |
+| `/ouster/points` | `robot/ouster/points` | JSON: dimensions, counts, field list, per-field min/max/mean stats |
+| `/ouster/points` | `robot/ouster/points_raw` | **Binary**: full cloud, every valid point, all channels as float32 |
+| `/rgb/camera_info` | `robot/rgb/camera_info` | JSON: intrinsics, distortion, ROI (retained) |
+| `/rgb/image_raw` | `robot/rgb/image_raw` | JSON: metadata + base64 JPEG preview |
 | `/tf_static` | `robot/tf_static/<child_frame>` | JSON: one retained message per transform |
 
 ### Binary point-cloud frame
-
-`robot/ouster/points_raw` carries the whole cloud without downsampling:
 
 ```text
 [uint32 LE header_len][header JSON (padded to 4-byte boundary)]
 [float32 field_0 × N][float32 field_1 × N] ...
 ```
 
-The header lists `n` (valid points), the field order, per-field `bounds`, and
-the scan dimensions. The web backend forwards this payload to the browser
-verbatim; the browser builds `Float32Array` views over it (zero-copy) and feeds
-them straight into a three.js `BufferGeometry`.
+The header lists `n` (valid points), field order, per-field `bounds`, scan
+dimensions, and `bridge_ms`. The web backend forwards this verbatim on
+`/ws/cloud`; the browser builds zero-copy `Float32Array` views for three.js.
 
 ## Services
 
 | Service | Image | Port | Role |
 | --- | --- | --- | --- |
-| `ros` | built from `docker/ros.Dockerfile` | – | plays the bag + runs the MQTT bridge |
-| `mosquitto` | `eclipse-mosquitto:2` | 1883 | MQTT broker (large-packet limit raised for the cloud) |
-| `webapp` | built from `webapp/Dockerfile` | 8080 | MQTT → dual WebSocket relay + static frontend |
-
-The bag is mounted read-only into the `ros` container at `/bag` (host path from
-`BAG_HOST_PATH`, default `../outdoorScene1_ros2`).
+| `ros` | `docker/ros.Dockerfile` | – | Plays the bag + runs the MQTT bridge |
+| `mosquitto` | `eclipse-mosquitto:2` | 1883 | MQTT broker (`max_packet_size` raised for ~8 MB frames) |
+| `webapp` | `webapp/Dockerfile` | 8080 | MQTT → dual WebSocket relay + static frontend |
 
 ### Latency
 
-Each JSON message carries a `bridge_ms` timestamp (epoch ms, set in the ROS
-bridge immediately before MQTT publish). The browser displays:
+Each payload includes `bridge_ms` (epoch ms, stamped in the ROS bridge
+immediately before MQTT publish). The browser computes:
 
 ```text
-latency = now − bridge_ms
+latency = browser_wall_clock_ms − bridge_ms
 ```
 
-This measures **bridge publish → WebSocket receive**, not sensor capture time.
-LiDAR includes decode + ~8 MB transfer; IMU is a small JSON frame. See
-[Bridge design](docs/02_bridge_design.md) for threading and coalescing details.
+This is **bridge publish → WebSocket receive**, not sensor capture time. LiDAR
+latency includes decode and ~8 MB transfer; IMU is a small JSON frame. See
+[Bridge design](docs/02_bridge_design.md) for threading details.
 
 ## Repository layout
 
 ```text
 .
 ├── docker-compose.yml            ros + mosquitto + webapp
-├── .env.example                  BAG_HOST_PATH
-├── broker/
-│   └── mosquitto.conf            broker config (raised max_packet_size)
+├── .env.example                  BAG_HOST_PATH template
+├── broker/mosquitto.conf         broker config (128 MB max packet)
 ├── docker/
-│   ├── ros.Dockerfile            ROS 2 Jazzy image (+ rosbag2 sqlite3, numpy, pillow)
-│   └── ros-entrypoint.sh         sources ROS + injects MQTT args
-├── ros2_ws/
-│   └── src/ros_mqtt_demo/
-│       ├── launch/play_bag.launch.py         play the bag on loop + bridge
-│       └── ros_mqtt_demo/
-│           ├── mqtt_telemetry_bridge.py      ROS 2 subscriptions → MQTT
-│           └── telemetry_extract.py          pure per-message field extraction
+│   ├── ros.Dockerfile            ROS 2 Jazzy + bridge deps
+│   └── ros-entrypoint.sh
+├── ros2_ws/src/ros_mqtt_demo/
+│   ├── launch/play_bag.launch.py
+│   └── ros_mqtt_demo/
+│       ├── mqtt_telemetry_bridge.py
+│       └── telemetry_extract.py
 ├── webapp/
-│   ├── Dockerfile
-│   ├── requirements.txt          aiohttp + paho-mqtt
-│   ├── server.py                 MQTT → /ws (JSON) + /ws/cloud (binary)
-│   └── static/                   index.html, app.js, cloud-worker.js, style.css
-├── mqtt_client/                  reference config for ika-rwth-aachen/mqtt_client (unused)
-├── tools/
-│   └── mqtt_print.py             subscribe + report MQTT message sizes
+│   ├── server.py                 /ws + /ws/cloud
+│   └── static/                   app.js, cloud-worker.js, index.html, style.css
+├── tools/mqtt_print.py           debug: MQTT message sizes
 └── docs/
-    ├── 01_installation.md
+    ├── 01_installation.md        detailed setup + native ROS option
     ├── 02_bridge_design.md
     ├── 03_webapp.md
     └── 04_troubleshooting.md
 ```
 
-## Verifying the pipeline
-
-```bash
-# 1. Watch the JSON telemetry (skip the big binary cloud topic)
-docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/imu' -C 1
-docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/points' -C 1
-
-# 2. ROS side: bag playback + bridge logs
-docker compose logs -f ros
-
-# 3. Web backend: MQTT connect + WebSocket clients
-docker compose logs -f webapp
-```
-
 ## Documentation
 
-1. [Installation](docs/01_installation.md)
-2. [Bridge design](docs/02_bridge_design.md)
-3. [Web app](docs/03_webapp.md)
-4. [Troubleshooting](docs/04_troubleshooting.md)
+1. [Installation](docs/01_installation.md) — prerequisites, directory layout, verification
+2. [Bridge design](docs/02_bridge_design.md) — extraction, threading, live ROS
+3. [Web app](docs/03_webapp.md) — dual WebSocket, rendering, UI panels
+4. [Troubleshooting](docs/04_troubleshooting.md) — pipeline debugging
 
 ## External references
 
-- ROS 2 Jazzy documentation: <https://docs.ros.org/en/jazzy/>
+- ROS 2 Jazzy: <https://docs.ros.org/en/jazzy/>
 - Eclipse Mosquitto: <https://mosquitto.org/>
 - three.js: <https://threejs.org/>
-- Ouster ROS driver (point-cloud field layout): <https://github.com/ouster-lidar/ouster-ros>
+- Ouster ROS driver: <https://github.com/ouster-lidar/ouster-ros>

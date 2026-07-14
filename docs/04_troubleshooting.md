@@ -1,73 +1,204 @@
 # Troubleshooting
 
-Work through the pipeline in order: bag → ROS → MQTT → web backend → browser.
+Work through the pipeline in order: **bag mount → ROS playback → MQTT → web
+backend → browser**.
 
-## Check container status
+## Quick checklist
+
+Run from the repo root:
+
+```bash
+# 1. Bag files exist on the host
+ls -lh "${BAG_HOST_PATH:-../outdoorScene1_ros2}/"
+
+# 2. Containers running
+docker compose ps
+
+# 3. MQTT has data
+docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/imu' -C 1 -W 10
+
+# 4. Bag mounted inside ros container
+docker exec -it ros ls -lh /bag/
+```
+
+---
+
+## Container status
 
 ```bash
 docker compose ps
-docker compose logs -f <service>   # ros, mosquitto, webapp
+docker compose logs -f ros
+docker compose logs -f mosquitto
+docker compose logs -f webapp
 ```
 
-All services should be `running` (and `mosquitto` `healthy`).
+| Service | Expected |
+| --- | --- |
+| `mosquitto` | `running (healthy)` |
+| `webapp` | `running` |
+| `ros` | `running` (not restart-looping) |
+
+---
+
+## Bag not found / empty dashboard
+
+**Symptoms:** `ros` logs show file-not-found, or MQTT has no messages, or the
+web app connects but all panels stay empty.
+
+**Checks:**
+
+1. Host path — verify `.env` / default:
+
+```bash
+cat .env 2>/dev/null || echo "using default BAG_HOST_PATH=../outdoorScene1_ros2"
+ls -lh "${BAG_HOST_PATH:-../outdoorScene1_ros2}/"
+```
+
+2. Container mount:
+
+```bash
+docker exec -it ros ls -lh /bag/
+```
+
+You should see `metadata.yaml` and `outdoorScene1_ros2.db3`.
+
+3. Fix `BAG_HOST_PATH` in `.env`, then recreate the `ros` container:
+
+```bash
+docker compose up -d ros
+```
+
+**Note:** This repo does not include the bag. If you cloned from GitHub without
+obtaining `outdoorScene1_ros2` separately, the stack cannot play anything.
+
+---
 
 ## No JSON on MQTT
 
 ```bash
-docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/imu' -C 1
+docker exec -it mosquitto mosquitto_sub -t 'robot/ouster/imu' -C 1 -W 10
 ```
 
 If nothing appears:
 
-- Check the `ros` container: `docker compose logs -f ros`. You should see
-  `Opened database '/bag/outdoorScene1_ros2.db3'`, the `rosbag2_player` starting,
-  and the bridge logging `Connected to MQTT broker`.
-- If the bridge logs "MQTT connect failed", confirm `mosquitto` is healthy.
+- **`ros` logs** — look for `Opened database` and `Connected to MQTT broker`:
 
-## The bridge keeps disconnecting ("oversize packet")
+```bash
+docker compose logs ros 2>&1 | tail -30
+```
 
-The full cloud frame is ~8 MB. The broker must allow packets that large — see
-`max_packet_size` in `broker/mosquitto.conf` (set to 128 MB). If you tightened
-it, the broker will log `disconnected: oversize packet` and the bridge will
-reconnect in a loop. Raise `max_packet_size` and
-`docker compose restart mosquitto`.
+- **Bridge not connected** — if you see repeated MQTT connect failures, confirm
+  `mosquitto` is healthy: `docker compose ps mosquitto`.
+- **Bag not playing** — if the database opened but no messages flow, check for
+  rosbag2 errors in `docker compose logs ros`.
 
-## The bag won't play
+---
 
-- `sqlite3 storage`: the image installs `ros-jazzy-rosbag2-storage-sqlite3`
-  because the bag is sqlite3. Rebuild if you changed the Dockerfile:
-  `docker compose up -d --build ros`.
-- `bag not found`: confirm the mount. The bag directory (with `metadata.yaml`
-  and the `.db3`) must be at the host path in `BAG_HOST_PATH` (default
-  `../outdoorScene1_ros2`), mounted to `/bag`. Check with
-  `docker exec -it ros ls -l /bag`.
+## Bridge disconnects ("oversize packet")
 
-## Web app shows nothing
+The full cloud frame is ~8 MB. Mosquitto must accept large packets — see
+`max_packet_size 134217728` (128 MB) in
+[`broker/mosquitto.conf`](../broker/mosquitto.conf).
 
-- Open the browser devtools console. The frontend loads three.js and uPlot from
-  a CDN; if you are offline those will fail — serve them locally or reconnect.
-- Confirm the WebSocket connects: the top-bar dot should be green ("connected").
-  `docker compose logs -f webapp` should show `[ws] client connected`.
-- Confirm data is on MQTT (see above). If MQTT is empty, the problem is upstream
-  in ROS, not the web app.
-- The backend replays the last message per topic on connect, so a fresh page
-  should show at least one cloud/frame immediately, then update live.
+If you lowered this, the broker logs `disconnected: oversize packet` and the
+bridge reconnects in a loop. Restore the limit and restart:
 
-## Point cloud panel has a giant scrollbar / huge height
+```bash
+docker compose restart mosquitto
+```
 
-Fixed: the cloud view has a bounded (viewport-relative) height so the WebGL
-canvas cannot feed back into the container height. If you edit the layout, keep
-`.cloud-view` at an explicit height rather than `flex: 1` in an auto-sized grid
-row.
+---
+
+## sqlite3 storage / bag won't open
+
+The bag uses rosbag2 sqlite3 storage. The ROS image installs
+`ros-jazzy-rosbag2-storage-sqlite3`. If you changed `docker/ros.Dockerfile`,
+rebuild:
+
+```bash
+docker compose up -d --build ros
+```
+
+---
+
+## Web app shows "connecting…" or no data
+
+### Both WebSockets required
+
+The UI shows `connected` only when **`/ws` and `/ws/cloud`** are both open.
+Check webapp logs:
+
+```bash
+docker compose logs -f webapp
+```
+
+### CDN / offline
+
+The frontend loads three.js and uPlot from `unpkg.com`. Open browser devtools
+→ Console. Failed CDN loads prevent rendering. Connect to the internet or vendor
+the libraries locally (see [Web app § Performance](03_webapp.md#performance-notes)).
+
+### Upstream empty
+
+If MQTT has no data (see above), the web app cannot show anything regardless of
+WebSocket status. The backend replays cached payloads on connect, so once MQTT
+flows, a page refresh should populate all panels.
+
+### Port conflict
+
+Port 8080 must be free. Change the host mapping in `docker-compose.yml` if
+needed:
+
+```yaml
+ports:
+  - "9090:8080"   # then open http://localhost:9090
+```
+
+---
+
+## Latency numbers look wrong
+
+The HUD shows `browser_now − bridge_ms`:
+
+- **LiDAR** includes point-cloud decode in the bridge thread pool plus ~8 MB
+  WebSocket transfer — expect higher values than IMU.
+- **IMU** is a small JSON frame — typically lower.
+- Values are **not** sensor-to-display latency; they measure from bridge MQTT
+  publish to browser WebSocket receive.
+
+Compare streams relative to each other, not against an absolute "zero".
+
+---
+
+## Point cloud stutters or IMU freezes
+
+This was caused by head-of-line blocking on a single WebSocket and synchronous
+decode in the ROS callback — both are fixed in the current codebase (dual
+WebSockets + thread pool). If you see regressions:
+
+- Confirm you are running the latest built images:
+  `docker compose up -d --build`.
+- Check browser devtools → Network → WS: `/ws` should carry steady JSON while
+  `/ws/cloud` carries large binary frames.
+
+---
 
 ## Port already in use
 
-Ports 1883 and 8080 must be free on the host. Stop whatever is using them, or
-change the host-side port mappings in `docker-compose.yml`.
+| Port | Service |
+| --- | --- |
+| 1883 | Mosquitto |
+| 8080 | Web app |
+
+Find and stop the conflicting process, or change port mappings in
+`docker-compose.yml`.
+
+---
 
 ## Rebuild after code changes
 
 ```bash
-docker compose up -d --build ros      # bridge / launch / Dockerfile changes
-docker compose up -d --build webapp   # backend / frontend changes
+docker compose up -d --build ros      # bridge / launch / ROS Dockerfile
+docker compose up -d --build webapp   # server.py / static/
+docker compose up -d --build          # all services
 ```
