@@ -299,9 +299,10 @@ function sparkPush(chart, t, values) {
 }
 
 // ---------------------------------------------------------------------------
-// Drawer charts
+// Drawer charts — fixed-width viewport, sliding time window on x
 // ---------------------------------------------------------------------------
-const WINDOW = 400;
+const HISTORY_SEC = 20;
+
 let masterT = 0;
 let lastStamp = null;
 
@@ -315,17 +316,51 @@ function advance(stamp) {
   return masterT;
 }
 
+function historyXRange(u) {
+  const xs = u.data[0];
+  if (!xs.length) return [0, HISTORY_SEC];
+  const latest = xs[xs.length - 1];
+  const min = Math.max(0, latest - HISTORY_SEC);
+  return latest > min ? [min, latest] : [0, HISTORY_SEC];
+}
+
+function trimHistory(chart, t) {
+  const minT = t - HISTORY_SEC;
+  while (chart.data[0].length && chart.data[0][0] < minT) {
+    chart.data.forEach((a) => a.shift());
+  }
+}
+
+function syncHistoryScale(chart) {
+  const xs = chart.data[0];
+  if (!xs.length) return;
+  const latest = xs[xs.length - 1];
+  chart.plot.setScale("x", {
+    min: Math.max(0, latest - HISTORY_SEC),
+    max: latest,
+  });
+}
+
 function makeChart(elId, series) {
   const el = document.getElementById(elId);
   const opts = {
-    width: el.clientWidth || 320,
+    width: el.clientWidth || 280,
     height: 110,
     pxAlign: false,
-    cursor: { drag: { x: true, y: false } },
+    cursor: { drag: { x: false, y: false } },
     legend: { live: true },
-    scales: { x: { time: false } },
+    scales: {
+      x: {
+        time: false,
+        range: historyXRange,
+      },
+    },
     axes: [
-      { stroke: "#a8a29e", grid: { stroke: "#0000000a" } },
+      {
+        stroke: "#a8a29e",
+        grid: { stroke: "#0000000a" },
+        values: (_u, splits) => splits.map((v) => `${v.toFixed(1)}s`),
+      },
       { stroke: "#a8a29e", grid: { stroke: "#0000000a" } },
     ],
     series: [{ label: "t" }, ...series],
@@ -335,7 +370,7 @@ function makeChart(elId, series) {
   new ResizeObserver(() => {
     if (el.clientWidth > 0) plot.setSize({ width: el.clientWidth, height: 110 });
   }).observe(el);
-  return { plot, data, dirty: false };
+  return { plot, data, dirty: false, el };
 }
 
 const accel = makeChart("chart-accel", [
@@ -348,11 +383,19 @@ const cloudCh = makeChart("chart-cloud", [
   { label: "intensity", stroke: "#2563eb" }, { label: "reflectivity", stroke: "#7c3aed" }, { label: "ambient", stroke: "#059669" },
 ]);
 
+const drawerCharts = [accel, gyro, cloudCh];
+
 function push(chart, t, values) {
   chart.data[0].push(t);
   values.forEach((v, i) => chart.data[i + 1].push(v));
-  if (chart.data[0].length > WINDOW) chart.data.forEach((a) => a.shift());
+  trimHistory(chart, t);
   chart.dirty = true;
+}
+
+function resizeDrawerCharts() {
+  for (const ch of drawerCharts) {
+    if (ch.el.clientWidth > 0) ch.plot.setSize({ width: ch.el.clientWidth, height: 110 });
+  }
 }
 
 function fmt(v) {
@@ -517,6 +560,7 @@ document.getElementById("toggle-diag").addEventListener("click", (e) => {
   const open = panel.hidden;
   panel.hidden = !open;
   e.currentTarget.setAttribute("aria-expanded", String(open));
+  if (open) requestAnimationFrame(resizeDrawerCharts);
 });
 
 (function animate() {
@@ -528,6 +572,7 @@ document.getElementById("toggle-diag").addEventListener("click", (e) => {
   for (const ch of [accel, gyro, cloudCh, imuAccelSpark, imuGyroSpark]) {
     if (ch.dirty) {
       ch.plot.setData(ch.data);
+      if (drawerCharts.includes(ch)) syncHistoryScale(ch);
       ch.dirty = false;
     }
   }

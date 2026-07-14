@@ -275,11 +275,16 @@ body {
 /* ---- Drawer ---- */
 .drawer { max-height: 30vh; overflow-y: auto; scrollbar-width: thin; }
 .drawer-grid {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
 }
-.drawer-card { box-shadow: 0 8px 24px -8px #14121010; }
+.drawer-card { box-shadow: 0 8px 24px -8px #14121010; min-width: 0; overflow: hidden; }
 .drawer .span-all { grid-column: 1 / -1; }
-.drawer .chart { padding: 0 10px 12px; }
+.drawer .chart {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 10px 12px;
+}
 .table-wrap { overflow: auto; max-height: 120px; padding: 0 12px 12px; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .data-table th {

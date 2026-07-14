@@ -161,7 +161,8 @@ latency_ms = browser_wall_clock_ms − bridge_ms
 ### Diagnostics drawer
 
 Toggle with the **Diagnostics** button (top right). Contains uPlot **history**
-charts (longer windows than the IMU sparklines):
+charts with a **20 s sliding time window** — the x-axis advances as new samples
+arrive and older data drops off, so chart width stays fixed:
 
 | Chart | Source |
 | --- | --- |
